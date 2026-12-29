@@ -21,17 +21,28 @@ jobs:
           python-version: '3.11'
 
       - name: Instalar dependencias
-        run: pip install -r scripts/requirements.txt
+        run: |
+          if [ -f .script/requirements.txt ]; then
+            pip install -r .script/requirements.txt
+          else
+            pip install requests urllib3
+          fi
 
       - name: Generar reporte
-        working-directory: scripts
+        working-directory: .script
         run: |
-          python generar_reporte.py ../IPTVSV.m3u ../PlutoTV.ES.m3u ../PlutoTV.MX.m3u --salida ../REPORTE.md
+          python generar_reporte.py \
+            ../IPTV-DNPLUS.m3u \
+            ../IPTVSVXtra.m3u \
+            ../PlutoTV-ES.m3u \
+            ../PlutoTV-MX.m3u \
+            --salida ../REPORTE.md
 
       - name: Commitear reporte actualizado
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
           git add REPORTE.md
           git diff --staged --quiet || git commit -m "🔄 Actualiza reporte de canales [automático]"
           git push
