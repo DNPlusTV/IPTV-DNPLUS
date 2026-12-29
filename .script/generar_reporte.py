@@ -3,39 +3,40 @@
 Genera REPORTE.md a partir de los archivos .m3u del repositorio,
 reutilizando la lógica de verificar_m3u.py (parseo + verificación).
 
-No modifica verificar_m3u.py: solo importa sus funciones.
-
 Uso:
-    python generar_reporte.py IPTVSV.m3u PlutoTV.ES.m3u PlutoTV.MX.m3u
+    python .script/generar_reporte.py IPTV-DNPLUS.m3u IPTVSVXtra.m3u PlutoTV-ES.m3u PlutoTV-MX.m3u
 """
 
+import argparse
+import os
 import re
 import sys
-import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from urllib.parse import urlparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
 
 import requests
-
+import requests.adapters
+import verificar_m3u
 from verificar_m3u import parsear_m3u, verificar_canal
 
-# Códigos HTTP que casi siempre son geo-bloqueo / restricción, no un canal
-# realmente caído. Los marcamos aparte para no generar alarma falsa.
 CODIGOS_POSIBLE_FALSO_POSITIVO = ("HTTP 403", "HTTP 451", "HTTP 401")
-
-# Etiquetas que el propio dueño de la lista ya usa en el nombre del canal
-# para marcar restricción geográfica.
-ETIQUETAS_GEO_EN_NOMBRE = ("geo-blocked", "geo blocked", "geobloqueado", "geo-bloqueado", "geo bloqueado")
-
-# Plataformas de video cuyo enlace es una PÁGINA (no un stream .m3u8 directo). El verificador no puede
-# reproducirlas (necesitan yt-dlp), así que su resultado no es confiable: se marcan como falso positivo.
+ETIQUETAS_GEO_EN_NOMBRE = (
+    "geo-blocked",
+    "geo blocked",
+    "geobloqueado",
+    "geo-bloqueado",
+    "geo bloqueado",
+)
 PLATAFORMAS_DE_VIDEO = (
     "twitch.tv", "kick.com", "youtube.com", "youtu.be", "dailymotion.com", "dai.ly",
     "facebook.com", "fb.watch", "vimeo.com", "rumble.com", "odysee.com", "tiktok.com",
     "ok.ru", "vk.com", "vkvideo.ru", "trovo.live", "dlive.tv", "bitchute.com", "x.com", "twitter.com",
 )
-# si la ruta apunta a un manifiesto o stream directo, NO es una página de plataforma
 STREAM_DIRECTO = re.compile(r"\.(m3u8?|mpd|ts)(\?|$)", re.I)
 
 
@@ -51,7 +52,6 @@ def es_pagina_de_plataforma(url):
 
 
 def motivo_falso_positivo(error, nombre="", url=""):
-    """Devuelve 'plataforma', 'geo' o None (caído real)."""
     if url and es_pagina_de_plataforma(url):
         return "plataforma"
     if nombre and any(etiqueta in nombre.lower() for etiqueta in ETIQUETAS_GEO_EN_NOMBRE):
@@ -94,7 +94,6 @@ def verificar_archivo(ruta, hilos, timeout, max_por_servidor, reintentos, espera
 
 
 def escapar_markdown(texto):
-    """Evita que [No 24/7](Venezuela) se convierta en un enlace roto dentro de la tabla."""
     return texto.replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
 
 
@@ -108,30 +107,20 @@ def escribir_reporte(resultados_por_archivo, ruta_salida):
     )
     caidos_general = total_general - ok_general
 
-    lineas = []
-    lineas.append("# 📡 Reporte de estado de canales\n")
-    lineas.append(f"**Última verificación:** {fecha}\n")
-    lineas.append(
-        "> ⚠️ **Nota importante:** este reporte se genera automáticamente desde "
-        "servidores de GitHub Actions (ubicados en EE.UU./Europa). Un canal puede "
-        "aparecer como caído sin estarlo realmente para el usuario final, por:\n"
-        ">\n"
-        "> - **Geo-bloqueo** (el canal solo permite IPs de cierto país/región)\n"
-        "> - **Restricción de User-Agent** (el servidor solo acepta reproductores específicos)\n"
-        "> - **Restricción de Referer** (el servidor exige que la petición venga de cierto sitio)\n"
-        "> - **Plataformas de video** (Twitch, Kick, YouTube, Dailymotion y similares): el enlace es una "
-        "página y no un stream directo, así que el verificador no puede reproducirlo; funcionan en un "
-        "reproductor con yt-dlp (por ejemplo MPV con ytdl o LubaTV)\n"
-        ">\n"
-        "> Los errores marcados con 🟡 **posible falso positivo** son los más propensos "
-        "a este tipo de problema -- ya sea por el código de respuesta (HTTP 401/403/451), "
-        "porque el propio canal trae la etiqueta **[Geo-Blocked]** en su nombre, o porque es una "
-        "plataforma de video -- y no implican necesariamente que el canal esté realmente caído.\n"
-    )
-    lineas.append("## Resumen general\n")
-    lineas.append("| Total canales | ✅ OK | ❌ Caídos/Error |")
-    lineas.append("|---|---|---|")
-    lineas.append(f"| {total_general} | {ok_general} | {caidos_general} |\n")
+    lineas = [
+        "# 📡 Reporte de estado de canales\n",
+        f"**Última verificación:** {fecha}\n",
+        (
+            "> ⚠️ **Nota importante:** este reporte se genera automáticamente desde "
+            "servidores de GitHub Actions. Un canal puede aparecer como caído por "
+            "geo-bloqueo, restricción de User-Agent/Referer o por ser una página de "
+            "plataforma de video.\n"
+        ),
+        "## Resumen general\n",
+        "| Total canales | ✅ OK | ❌ Caídos/Error |",
+        "|---|---|---|",
+        f"| {total_general} | {ok_general} | {caidos_general} |\n",
+    ]
 
     for archivo, resultados in resultados_por_archivo.items():
         total = len(resultados)
@@ -176,7 +165,7 @@ def main():
     ap = argparse.ArgumentParser(description="Genera REPORTE.md a partir de varios .m3u")
     ap.add_argument("archivos", nargs="+", help="Rutas de los .m3u a verificar")
     ap.add_argument("--salida", default="REPORTE.md", help="Archivo Markdown de salida")
-    ap.add_argument("--hilos", type=int, default=50)
+    ap.add_argument("--hilos", type=int, default=30)
     ap.add_argument("--timeout", type=int, default=6)
     ap.add_argument("--max-por-servidor", type=int, default=1)
     ap.add_argument("--reintentos", type=int, default=1)
@@ -184,7 +173,6 @@ def main():
     args = ap.parse_args()
 
     adapter = requests.adapters.HTTPAdapter(pool_connections=args.hilos, pool_maxsize=args.hilos)
-    import verificar_m3u
     verificar_m3u._SESSION.mount("http://", adapter)
     verificar_m3u._SESSION.mount("https://", adapter)
 
